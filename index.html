@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>Taipei Rider 台北騎士</title>
+    <style>
+      html, body {
+        margin: 0;
+        padding: 0;
+        overflow: hidden;
+        background: #87a8c8;
+        font-family: "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif;
+        -webkit-user-select: none;
+        user-select: none;
+        touch-action: none;
+      }
+      #app { position: fixed; inset: 0; }
+      canvas.webgl { display: block; }
+
+      #hud { position: fixed; inset: 0; pointer-events: none; z-index: 10; }
+
+      #minimap-wrap {
+        position: absolute;
+        top: 14px;
+        left: 14px;
+        width: 168px;
+        height: 168px;
+        border-radius: 12px;
+        overflow: hidden;
+        border: 2px solid rgba(255, 255, 255, 0.55);
+        box-shadow: 0 4px 18px rgba(0, 0, 0, 0.35);
+        background: rgba(24, 32, 40, 0.85);
+      }
+      #minimap { width: 100%; height: 100%; display: block; }
+
+      #speedo {
+        position: absolute;
+        right: 22px;
+        bottom: 18px;
+        text-align: right;
+        color: #fff;
+        text-shadow: 0 2px 10px rgba(0, 0, 0, 0.55);
+      }
+      #speed-value {
+        font-size: 56px;
+        font-weight: 800;
+        line-height: 1;
+        font-variant-numeric: tabular-nums;
+      }
+      #speed-unit { font-size: 16px; font-weight: 600; opacity: 0.9; }
+
+      #hint {
+        position: absolute;
+        left: 16px;
+        bottom: 14px;
+        color: rgba(255, 255, 255, 0.92);
+        font-size: 13px;
+        line-height: 1.7;
+        text-shadow: 0 1px 6px rgba(0, 0, 0, 0.6);
+      }
+      #hint b {
+        background: rgba(0, 0, 0, 0.45);
+        border: 1px solid rgba(255, 255, 255, 0.35);
+        border-radius: 5px;
+        padding: 0 6px;
+        font-weight: 700;
+      }
+
+      #title {
+        position: absolute;
+        top: 14px;
+        right: 20px;
+        color: #fff;
+        font-size: 20px;
+        font-weight: 800;
+        letter-spacing: 1px;
+        text-shadow: 0 2px 10px rgba(0, 0, 0, 0.5);
+      }
+      #title span { font-size: 13px; font-weight: 600; opacity: 0.9; margin-left: 6px; }
+
+      /* Touch controls (shown only on touch devices, toggled from JS) */
+      #touch { position: absolute; inset: 0; display: none; }
+      #touch.on { display: block; }
+      .tbtn {
+        position: absolute;
+        pointer-events: auto;
+        width: 68px;
+        height: 68px;
+        border-radius: 50%;
+        border: 2px solid rgba(255, 255, 255, 0.6);
+        background: rgba(0, 0, 0, 0.35);
+        color: #fff;
+        font-size: 15px;
+        font-weight: 800;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .tbtn:active { background: rgba(255, 255, 255, 0.35); }
+      #btn-left  { left: 18px;  bottom: 96px; }
+      #btn-right { left: 100px; bottom: 96px; }
+      #btn-brake { right: 100px; bottom: 96px; }
+      #btn-gas   { right: 18px;  bottom: 96px; background: rgba(190, 40, 40, 0.45); }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <div id="hud">
+      <div id="minimap-wrap"><canvas id="minimap" width="336" height="336"></canvas></div>
+      <div id="title">TAIPEI RIDER<span>台北騎士</span></div>
+      <div id="speedo"><span id="speed-value">0</span> <span id="speed-unit">km/h</span></div>
+      <div id="hint">
+        <b>W</b>/<b>↑</b> 油門　<b>S</b>/<b>↓</b> 煞車・倒車　<b>A</b><b>D</b>/<b>←</b><b>→</b> 轉向<br />
+        <b>Space</b> 手煞車　<b>Shift</b> 加速　<b>R</b> 重置位置
+      </div>
+      <div id="touch">
+        <div class="tbtn" id="btn-left">◀</div>
+        <div class="tbtn" id="btn-right">▶</div>
+        <div class="tbtn" id="btn-brake">煞車</div>
+        <div class="tbtn" id="btn-gas">油門</div>
+      </div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
