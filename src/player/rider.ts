@@ -1,6 +1,5 @@
 import * as THREE from 'three';
-import { WORLD_HALF } from '../config';
-import type { Collider } from '../world/city';
+import { CITY_BOUNDS, SPAWN } from '../config';
 
 /** Keyboard + touch input state. */
 export class Input {
@@ -84,7 +83,6 @@ export class Input {
   }
 }
 
-const SPAWN = { x: 4.4, z: 215, heading: Math.PI }; // on a northbound lane
 const MAX_SPEED = 38; // m/s ≈ 137 km/h
 const BOOST_SPEED = 49;
 const MAX_REVERSE = -6;
@@ -136,7 +134,7 @@ export class Rider {
     this.lean = 0;
   }
 
-  update(dt: number, input: Input, colliders: Collider[]): void {
+  update(dt: number, input: Input, collide: (pos: THREE.Vector3, r: number) => boolean): void {
     // --- longitudinal physics -------------------------------------------
     const topSpeed = input.boost && input.throttle ? BOOST_SPEED : MAX_SPEED;
     if (input.throttle) {
@@ -172,9 +170,12 @@ export class Rider {
     const fwd = this.forward();
     const pos = this.group.position;
     pos.addScaledVector(fwd, this.speed * dt);
-    this.collide(colliders);
-    pos.x = THREE.MathUtils.clamp(pos.x, -WORLD_HALF, WORLD_HALF);
-    pos.z = THREE.MathUtils.clamp(pos.z, -WORLD_HALF, WORLD_HALF);
+    if (collide(pos, 0.95)) {
+      // Scrub speed on impact with a building.
+      this.speed *= 0.45;
+    }
+    pos.x = THREE.MathUtils.clamp(pos.x, CITY_BOUNDS.minX, CITY_BOUNDS.maxX);
+    pos.z = THREE.MathUtils.clamp(pos.z, CITY_BOUNDS.minZ, CITY_BOUNDS.maxZ);
 
     // --- visuals ----------------------------------------------------------
     this.group.rotation.y = this.heading;
@@ -193,25 +194,6 @@ export class Rider {
     this.fork.rotation.y = this.steerSmooth * 0.38;
   }
 
-  /** Circle-vs-AABB push-out against buildings. */
-  private collide(colliders: Collider[]): void {
-    const pos = this.group.position;
-    const r = 0.95;
-    for (const c of colliders) {
-      if (pos.x < c.minX - r || pos.x > c.maxX + r || pos.z < c.minZ - r || pos.z > c.maxZ + r) continue;
-      const pushLeft = pos.x - (c.minX - r);
-      const pushRight = c.maxX + r - pos.x;
-      const pushBack = pos.z - (c.minZ - r);
-      const pushFwd = c.maxZ + r - pos.z;
-      const min = Math.min(pushLeft, pushRight, pushBack, pushFwd);
-      if (min === pushLeft) pos.x = c.minX - r;
-      else if (min === pushRight) pos.x = c.maxX + r;
-      else if (min === pushBack) pos.z = c.minZ - r;
-      else pos.z = c.maxZ + r;
-      // Scrub speed on impact; a head-on hit nearly stops the bike.
-      this.speed *= min < 0.4 ? 0.25 : 0.6;
-    }
-  }
 }
 
 /** Low-poly motorcycle + rider from primitives. Model faces +Z. */

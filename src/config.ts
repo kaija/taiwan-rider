@@ -1,34 +1,35 @@
 /**
- * Shared world constants.
+ * World constants for the real-scale Taipei map.
  *
- * The city is a regular street grid (a nod to Taipei's grid-like districts
- * such as Xinyi). Roads run along grid lines; blocks between roads hold
- * buildings. Units are meters.
+ * Coordinates are local meters from an equirectangular projection around
+ * (25.037, 121.565): +x east, +z south, so north is -z (matching the
+ * rider heading convention: heading 0 = south, PI = north, PI/2 = east).
+ * Map data © OpenStreetMap contributors (ODbL), baked into 1 km tiles
+ * under public/data/ by scripts/build-tiles.mjs.
  */
 
-/** Distance between parallel road centerlines. */
-export const PITCH = 80;
-/** Road width (two lanes each way plus scooter space at the curb). */
-export const ROAD_W = 18;
-/** Buildable block size between two roads. */
-export const BLOCK = PITCH - ROAD_W;
-/** Roads exist at -GRID*PITCH .. +GRID*PITCH on both axes. */
-export const GRID = 3;
-/** Half-extent of the playable area; the player is clamped inside. */
-export const WORLD_HALF = GRID * PITCH + 44;
+export const LAT0 = 25.037;
+export const LON0 = 121.565;
+const MX = 111320 * Math.cos((LAT0 * Math.PI) / 180);
+const MZ = 110574;
 
-/** Lane offsets from road centerline (right-hand traffic, Taiwan). */
-export const CAR_LANE = 4.4;
-export const SCOOTER_LANE = 7.2;
-
-/** All road centerline coordinates on one axis. */
-export function roadLines(): number[] {
-  const lines: number[] = [];
-  for (let i = -GRID; i <= GRID; i++) lines.push(i * PITCH);
-  return lines;
+/** Project lat/lon to world [x, z] meters. */
+export function project(lat: number, lon: number): [number, number] {
+  return [(lon - LON0) * MX, -(lat - LAT0) * MZ];
 }
 
-/** Deterministic pseudo-random generator so the city is stable per seed. */
+/** Spawn on Xinyi Rd. Sec. 5 just west of Taipei 101, heading east. */
+const [spawnX, spawnZ] = project(25.0333, 121.5608);
+export const SPAWN = { x: spawnX, z: spawnZ, heading: Math.PI / 2 };
+
+/** Hard clamp roughly covering Taipei City plus its river bridges. */
+export const CITY_BOUNDS = { minX: -13000, maxX: 12000, minZ: -21000, maxZ: 10000 };
+
+/** Tile streaming radii (meters from player to tile center). */
+export const TILE_LOAD_RADIUS = 1700;
+export const TILE_KEEP_RADIUS = 2600;
+
+/** Deterministic pseudo-random generator, stable per seed. */
 export function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
   return () => {
@@ -38,4 +39,10 @@ export function mulberry32(seed: number): () => number {
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
+}
+
+/** Small deterministic hash of a position, in [0, 1). */
+export function hash01(x: number, z: number): number {
+  const h = Math.sin(x * 127.1 + z * 311.7) * 43758.5453;
+  return h - Math.floor(h);
 }

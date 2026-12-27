@@ -1,364 +1,285 @@
 import * as THREE from 'three';
-import { PITCH, ROAD_W, GRID, CAR_LANE, SCOOTER_LANE, mulberry32 } from '../config';
-import { lightState } from '../world/city';
+import type { RoadPiece, TileManager } from '../world/tiles';
 
 /**
- * Ambient traffic: cars, yellow taxis and a healthy swarm of scooters.
- * Vehicles follow right-hand-traffic lanes on the street grid, turn at
- * intersections, stop at red lights and keep spacing from each other.
+ * Ambient traffic on the real road network: cars, yellow taxis and
+ * scooters (some with delivery boxes) drive along OSM road polylines
+ * near the player, keeping to the right-hand lane, respecting one-ways,
+ * and picking a connecting road at each piece end. Simplified model:
+ * no traffic lights or lane changes; vehicles brake for the player and
+ * for a slower vehicle directly ahead on the same piece.
  */
 
-const DIRS = [
-  { x: 1, z: 0 }, // east
-  { x: 0, z: 1 }, // south
-  { x: -1, z: 0 }, // west
-  { x: 0, z: -1 }, // north
-];
-
-type Kind = 'car' | 'taxi' | 'scooter';
+const TARGET_COUNT = 36;
+const CLASS_SPEED = [17, 16, 14, 12, 10, 8, 7, 5, 12, 0]; // m/s by road class
+const CAR_COLORS = [0xd8d8d8, 0x2a2d31, 0x8a929c, 0x3c5a78, 0x7a2e2e, 0xe8e4da, 0x4a5d4f];
 
 interface Vehicle {
   group: THREE.Group;
-  kind: Kind;
-  lane: number;
-  length: number;
-  cruise: number;
+  road: RoadPiece;
+  dir: 1 | -1; // travel direction along the polyline
+  dist: number; // meters along polyline from its start (in travel terms: see posAt)
   speed: number;
-  dirIdx: number;
-  phase: 'approach' | 'exit';
-  /** Grid indices of the intersection currently being approached/crossed. */
-  ix: number;
-  iz: number;
-  target: THREE.Vector3;
-  basePos: THREE.Vector3;
-  heading: number;
-  weavePhase: number;
-}
-
-const HALF = ROAD_W / 2;
-
-function rightOf(dirIdx: number): { x: number; z: number } {
-  const d = DIRS[dirIdx];
-  return { x: -d.z, z: d.x };
-}
-
-/** Stop-line point before intersection (ix, iz) when travelling dirIdx. */
-function approachPoint(ix: number, iz: number, dirIdx: number, lane: number): THREE.Vector3 {
-  const d = DIRS[dirIdx];
-  const r = rightOf(dirIdx);
-  return new THREE.Vector3(
-    ix * PITCH - d.x * (HALF + 4.8) + r.x * lane,
-    0,
-    iz * PITCH - d.z * (HALF + 4.8) + r.z * lane,
-  );
-}
-
-/** Point just past the intersection after turning into dirIdx. */
-function exitPoint(ix: number, iz: number, dirIdx: number, lane: number): THREE.Vector3 {
-  const d = DIRS[dirIdx];
-  const r = rightOf(dirIdx);
-  return new THREE.Vector3(
-    ix * PITCH + d.x * (HALF + 5) + r.x * lane,
-    0,
-    iz * PITCH + d.z * (HALF + 5) + r.z * lane,
-  );
+  targetSpeed: number;
+  laneOffset: number; // meters right of centerline
+  kind: 'car' | 'taxi' | 'scooter';
 }
 
 export class Traffic {
   readonly group = new THREE.Group();
   private vehicles: Vehicle[] = [];
-  private rand = mulberry32(987654);
+  private spawnTimer = 0;
 
-  constructor() {
-    const spawn = (kind: Kind, count: number) => {
-      for (let i = 0; i < count; i++) this.vehicles.push(this.makeVehicle(kind));
-    };
-    spawn('car', 15);
-    spawn('taxi', 6);
-    spawn('scooter', 26);
-    for (const v of this.vehicles) this.group.add(v.group);
-  }
+  constructor(private tiles: TileManager) {}
 
-  private makeVehicle(kind: Kind): Vehicle {
-    const rand = this.rand;
-    const lane = kind === 'scooter' ? SCOOTER_LANE : CAR_LANE;
-    const dirIdx = Math.floor(rand() * 4);
-    const d = DIRS[dirIdx];
-    const r = rightOf(dirIdx);
-    // Random road line and position along it.
-    const lineIdx = Math.floor(rand() * (GRID * 2 + 1)) - GRID;
-    const along = (rand() * 2 - 1) * GRID * PITCH * 0.92;
-    const basePos = new THREE.Vector3();
-    if (d.x !== 0) basePos.set(along, 0, lineIdx * PITCH + r.z * lane);
-    else basePos.set(lineIdx * PITCH + r.x * lane, 0, along);
-
-    // Next intersection ahead.
-    let ix = lineIdx;
-    let iz = lineIdx;
-    if (d.x > 0) { iz = lineIdx; ix = Math.min(GRID, Math.floor(along / PITCH) + 1); }
-    if (d.x < 0) { iz = lineIdx; ix = Math.max(-GRID, Math.ceil(along / PITCH) - 1); }
-    if (d.z > 0) { ix = lineIdx; iz = Math.min(GRID, Math.floor(along / PITCH) + 1); }
-    if (d.z < 0) { ix = lineIdx; iz = Math.max(-GRID, Math.ceil(along / PITCH) - 1); }
-
-    const group = kind === 'scooter' ? buildScooter(rand) : buildCar(rand, kind === 'taxi');
-    group.position.copy(basePos);
-    const heading = Math.atan2(d.x, d.z);
-    group.rotation.y = heading;
-
-    return {
-      group,
-      kind,
-      lane,
-      length: kind === 'scooter' ? 1.9 : 4.3,
-      cruise: kind === 'scooter' ? 8 + rand() * 3.5 : 9 + rand() * 3.5,
-      speed: 6,
-      dirIdx,
-      phase: 'approach',
-      ix,
-      iz,
-      target: approachPoint(ix, iz, dirIdx, lane),
-      basePos,
-      heading,
-      weavePhase: rand() * Math.PI * 2,
-    };
-  }
-
-  update(dt: number, time: number, playerPos: THREE.Vector3): void {
-    for (const v of this.vehicles) {
-      const desired = this.desiredSpeed(v, time, playerPos);
-      const rate = desired > v.speed ? 5.5 : 15;
-      v.speed += THREE.MathUtils.clamp(desired - v.speed, -rate * dt, rate * dt);
-      v.speed = Math.max(0, v.speed);
-
-      // Steer toward the current target point.
-      const toTarget = v.target.clone().sub(v.basePos);
-      toTarget.y = 0;
-      const dist = toTarget.length();
-      if (dist > 0.01) {
-        const targetHeading = Math.atan2(toTarget.x, toTarget.z);
-        let diff = targetHeading - v.heading;
-        while (diff > Math.PI) diff -= Math.PI * 2;
-        while (diff < -Math.PI) diff += Math.PI * 2;
-        v.heading += THREE.MathUtils.clamp(diff, -2.2 * dt, 2.2 * dt);
+  update(dt: number, playerPos: THREE.Vector3): void {
+    // Despawn far vehicles, top up near the player.
+    this.vehicles = this.vehicles.filter((v) => {
+      const d = v.group.position.distanceTo(playerPos);
+      if (d > 850) {
+        this.group.remove(v.group);
+        return false;
       }
-      v.basePos.x += Math.sin(v.heading) * v.speed * dt;
-      v.basePos.z += Math.cos(v.heading) * v.speed * dt;
-
-      // Phase transitions.
-      if (v.phase === 'approach' && dist < 2.0) {
-        const axis = DIRS[v.dirIdx].x !== 0 ? 'EW' : 'NS';
-        if (lightState(axis, time) !== 'red') this.beginCrossing(v);
-      } else if (v.phase === 'exit' && dist < 2.2) {
-        const d = DIRS[v.dirIdx];
-        v.ix = THREE.MathUtils.clamp(v.ix + d.x, -GRID, GRID);
-        v.iz = THREE.MathUtils.clamp(v.iz + d.z, -GRID, GRID);
-        v.phase = 'approach';
-        v.target = approachPoint(v.ix, v.iz, v.dirIdx, v.lane);
-      }
-
-      // Visual position (scooters weave a little within their lane).
-      v.group.position.copy(v.basePos);
-      if (v.kind === 'scooter' && v.speed > 1) {
-        const r = rightOf(v.dirIdx);
-        const weave = Math.sin(time * 1.6 + v.weavePhase) * 0.4;
-        v.group.position.x += r.x * weave;
-        v.group.position.z += r.z * weave;
-      }
-      v.group.rotation.y = v.heading;
-    }
-  }
-
-  /** Choose a turn (or straight) and head for the exit point. */
-  private beginCrossing(v: Vehicle): void {
-    const rand = this.rand;
-    const options: { dir: number; weight: number }[] = [
-      { dir: v.dirIdx, weight: 0.55 },
-      { dir: (v.dirIdx + 1) % 4, weight: 0.22 }, // right turn (dirs are CW in xz)
-      { dir: (v.dirIdx + 3) % 4, weight: 0.23 }, // left turn
-    ];
-    // Never drive off the grid: drop options that exit the world.
-    const legal = options.filter(({ dir }) => {
-      const d = DIRS[dir];
-      const nx = v.ix + d.x;
-      const nz = v.iz + d.z;
-      return nx >= -GRID && nx <= GRID && nz >= -GRID && nz <= GRID;
+      return true;
     });
-    const pool = legal.length > 0 ? legal : options;
-    let roll = rand() * pool.reduce((s, o) => s + o.weight, 0);
-    let chosen = pool[0].dir;
-    for (const o of pool) {
-      roll -= o.weight;
-      if (roll <= 0) {
-        chosen = o.dir;
-        break;
+    this.spawnTimer -= dt;
+    if (this.spawnTimer <= 0) {
+      this.spawnTimer = 0.4;
+      let guard = 0;
+      while (this.vehicles.length < TARGET_COUNT && guard++ < 6) {
+        if (!this.trySpawn(playerPos)) break;
       }
     }
-    v.dirIdx = chosen;
-    v.phase = 'exit';
-    v.target = exitPoint(v.ix, v.iz, chosen, v.lane);
+
+    for (const v of this.vehicles) this.step(v, dt, playerPos);
   }
 
-  private desiredSpeed(v: Vehicle, time: number, playerPos: THREE.Vector3): number {
-    let desired = v.cruise;
-    const d = DIRS[v.dirIdx];
-
-    // Stop at red (and usually yellow) lights on approach.
-    if (v.phase === 'approach') {
-      const axis = d.x !== 0 ? 'EW' : 'NS';
-      const state = lightState(axis, time);
-      const dist = v.basePos.distanceTo(v.target);
-      if (state === 'red' && dist < 34) {
-        desired = Math.min(desired, v.cruise * THREE.MathUtils.clamp((dist - 1.2) / 14, 0, 1));
-      } else if (state === 'yellow' && dist > 7 && dist < 30) {
-        desired = Math.min(desired, v.cruise * THREE.MathUtils.clamp((dist - 1.2) / 14, 0, 1));
-      }
+  private trySpawn(playerPos: THREE.Vector3): boolean {
+    const roads = this.tiles.roadsNear(playerPos.x, playerPos.z, 620, 6);
+    if (!roads.length) return false;
+    for (let attempt = 0; attempt < 12; attempt++) {
+      const road = roads[Math.floor(Math.random() * roads.length)];
+      if (road.len < 40) continue;
+      const dir: 1 | -1 = road.oneway === 1 ? 1 : road.oneway === 2 ? -1 : Math.random() < 0.5 ? 1 : -1;
+      const dist = Math.random() * road.len;
+      const p = this.posAt(road, dir, dist);
+      const d = Math.hypot(p.x - playerPos.x, p.z - playerPos.z);
+      if (d < 180 || d > 650) continue;
+      const roll = Math.random();
+      const kind = roll < 0.45 ? 'scooter' : roll < 0.62 ? 'taxi' : 'car';
+      const group = kind === 'scooter' ? buildScooter() : buildCar(kind === 'taxi');
+      const v: Vehicle = {
+        group,
+        road,
+        dir,
+        dist,
+        speed: CLASS_SPEED[road.cls] * 0.7,
+        targetSpeed: CLASS_SPEED[road.cls] * (0.85 + Math.random() * 0.3),
+        laneOffset: kind === 'scooter' ? road.width / 2 - 1.1 : road.width / 4,
+        kind,
+      };
+      this.place(v);
+      this.vehicles.push(v);
+      this.group.add(group);
+      return true;
     }
+    return false;
+  }
 
-    // Keep spacing from the vehicle ahead in the same lane/direction.
+  /** Position + heading at `dist` meters travelled along road in direction dir. */
+  private posAt(road: RoadPiece, dir: 1 | -1, dist: number): { x: number; z: number; dx: number; dz: number } {
+    const s = dir === 1 ? dist : road.len - dist;
+    const clamped = Math.max(0, Math.min(road.len, s));
+    let i = 1;
+    while (i < road.cum.length - 1 && road.cum[i] < clamped) i++;
+    const segLen = road.cum[i] - road.cum[i - 1] || 1;
+    const t = (clamped - road.cum[i - 1]) / segLen;
+    const ax = road.pts[(i - 1) * 2];
+    const az = road.pts[(i - 1) * 2 + 1];
+    const bx = road.pts[i * 2];
+    const bz = road.pts[i * 2 + 1];
+    let dx = (bx - ax) / segLen;
+    let dz = (bz - az) / segLen;
+    if (dir === -1) {
+      dx = -dx;
+      dz = -dz;
+    }
+    return { x: ax + (bx - ax) * t, z: az + (bz - az) * t, dx, dz };
+  }
+
+  private place(v: Vehicle): void {
+    const p = this.posAt(v.road, v.dir, v.dist);
+    // Right-hand traffic: offset to the right of travel direction.
+    const rx = -p.dz;
+    const rz = p.dx;
+    v.group.position.set(p.x + rx * v.laneOffset, 0, p.z + rz * v.laneOffset);
+    v.group.rotation.y = Math.atan2(p.dx, p.dz);
+  }
+
+  private step(v: Vehicle, dt: number, playerPos: THREE.Vector3): void {
+    // Desired speed: class speed, braking for player / vehicle ahead.
+    let desired = Math.min(v.targetSpeed, CLASS_SPEED[v.road.cls] * 1.15);
+    const pos = v.group.position;
+    const p = this.posAt(v.road, v.dir, v.dist);
+    const toPlayerX = playerPos.x - pos.x;
+    const toPlayerZ = playerPos.z - pos.z;
+    const playerDist = Math.hypot(toPlayerX, toPlayerZ);
+    if (playerDist < 16 && toPlayerX * p.dx + toPlayerZ * p.dz > 0) {
+      desired = Math.min(desired, Math.max(0, (playerDist - 6) * 0.9));
+    }
     for (const other of this.vehicles) {
-      if (other === v || other.dirIdx !== v.dirIdx) continue;
-      const dx = other.basePos.x - v.basePos.x;
-      const dz = other.basePos.z - v.basePos.z;
-      const ahead = dx * d.x + dz * d.z;
-      if (ahead <= 0 || ahead > 16) continue;
-      const lateral = Math.abs(dx * -d.z + dz * d.x);
-      if (lateral > 1.9) continue;
-      const gap = ahead - (v.length + other.length) / 2;
-      if (gap < 9) {
-        desired = Math.min(desired, other.speed * THREE.MathUtils.clamp(gap / 7, 0, 1));
-        if (gap < 1.6) desired = 0;
+      if (other === v || other.road !== v.road || other.dir !== v.dir) continue;
+      const gap = other.dist - v.dist;
+      if (gap > 0 && gap < 13) desired = Math.min(desired, other.speed * (gap / 13));
+    }
+    v.speed += THREE.MathUtils.clamp(desired - v.speed, -9 * dt, 3.2 * dt);
+    v.dist += v.speed * dt;
+
+    if (v.dist >= v.road.len) {
+      if (!this.continueAtEnd(v)) {
+        // Dead end / no connection: turn around if legal, else respawn far.
+        if (v.road.oneway === 0) {
+          v.dir = v.dir === 1 ? -1 : 1;
+          v.dist = 0;
+          v.speed = Math.min(v.speed, 3);
+        } else {
+          v.dist = v.road.len;
+          v.speed = 0;
+          v.group.position.y = -50; // hide; despawn sweep will remove it
+          v.group.position.x += 5000;
+        }
       }
     }
+    this.place(v);
+  }
 
-    // Brake for the player if they are right ahead.
-    const pdx = playerPos.x - v.basePos.x;
-    const pdz = playerPos.z - v.basePos.z;
-    const pAhead = pdx * d.x + pdz * d.z;
-    const pLateral = Math.abs(pdx * -d.z + pdz * d.x);
-    if (pAhead > 0 && pAhead < 11 && pLateral < 1.8) {
-      desired = Math.min(desired, v.cruise * THREE.MathUtils.clamp((pAhead - 3) / 8, 0, 1));
+  /** At a piece end, pick a connecting road piece and switch onto it. */
+  private continueAtEnd(v: Vehicle): boolean {
+    const end = this.posAt(v.road, v.dir, v.road.len);
+    const candidates = this.tiles.roadsNear(end.x, end.z, 30, 6);
+    let best: { road: RoadPiece; dir: 1 | -1; score: number } | null = null;
+    for (const road of candidates) {
+      if (road.len < 25) continue;
+      const starts: { dir: 1 | -1; x: number; z: number }[] = [];
+      if (road.oneway !== 2) starts.push({ dir: 1, x: road.pts[0], z: road.pts[1] });
+      if (road.oneway !== 1)
+        starts.push({ dir: -1, x: road.pts[road.pts.length - 2], z: road.pts[road.pts.length - 1] });
+      for (const s of starts) {
+        if (road === v.road && s.dir === v.dir) continue;
+        const gap = Math.hypot(s.x - end.x, s.z - end.z);
+        if (gap > 16) continue;
+        const head = this.posAt(road, s.dir, Math.min(18, road.len));
+        const dot = head.dx * end.dx + head.dz * end.dz;
+        if (dot < -0.35) continue; // no hairpins into oncoming lanes
+        const score = dot + Math.random() * 0.55 - gap * 0.01 + (road.cls <= 3 ? 0.15 : 0);
+        if (!best || score > best.score) best = { road, dir: s.dir, score };
+      }
     }
-
-    return desired;
+    if (!best) return false;
+    v.road = best.road;
+    v.dir = best.dir;
+    v.dist = 0;
+    v.targetSpeed = CLASS_SPEED[best.road.cls] * (0.85 + Math.random() * 0.3);
+    v.laneOffset = v.kind === 'scooter' ? best.road.width / 2 - 1.1 : best.road.width / 4;
+    return true;
   }
 }
 
-// ------------------------------------------------------------------- models
+// ---------------------------------------------------------------- models
+function buildCar(taxi: boolean): THREE.Group {
+  const group = new THREE.Group();
+  const color = taxi ? 0xf2c230 : CAR_COLORS[Math.floor(Math.random() * CAR_COLORS.length)];
+  const paint = new THREE.MeshStandardMaterial({ color, roughness: 0.4, metalness: 0.25 });
+  const dark = new THREE.MeshStandardMaterial({ color: 0x1d2126, roughness: 0.85 });
+  const glass = new THREE.MeshStandardMaterial({ color: 0x2c3e4a, roughness: 0.2, metalness: 0.4 });
 
-const CAR_COLORS = [0xf2f3f5, 0xc9ced4, 0x2b2f36, 0x35506e, 0x8c2f39, 0x51707e, 0xd8d3c8, 0x44546a];
-const SCOOTER_COLORS = [0xd64541, 0x2e86de, 0xf5f6fa, 0x2f3640, 0xfbc531, 0x00b8a9, 0xe84393, 0x7f8fa6];
-
-function buildCar(rand: () => number, taxi: boolean): THREE.Group {
-  const g = new THREE.Group();
-  const color = taxi ? 0xf7b731 : CAR_COLORS[Math.floor(rand() * CAR_COLORS.length)];
-  const paint = new THREE.MeshStandardMaterial({ color, roughness: 0.35, metalness: 0.35 });
-  const glass = new THREE.MeshStandardMaterial({ color: 0x1c2733, roughness: 0.2, metalness: 0.5 });
-  const dark = new THREE.MeshStandardMaterial({ color: 0x14161a, roughness: 0.9 });
-
-  const body = new THREE.Mesh(new THREE.BoxGeometry(1.82, 0.58, 4.3), paint);
-  body.position.y = 0.58;
+  const body = new THREE.Mesh(new THREE.BoxGeometry(1.78, 0.55, 4.4), paint);
+  body.position.y = 0.55;
   body.castShadow = true;
-  g.add(body);
-  const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.66, 0.52, 2.15), glass);
-  cabin.position.set(0, 1.1, -0.12);
+  const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.52, 2.2), glass);
+  cabin.position.set(0, 1.05, -0.15);
   cabin.castShadow = true;
-  g.add(cabin);
-  const roof = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.07, 1.9), paint);
-  roof.position.set(0, 1.39, -0.12);
-  g.add(roof);
-
-  const wheelGeo = new THREE.CylinderGeometry(0.34, 0.34, 0.24, 14);
-  for (const [wx, wz] of [[-0.82, 1.42], [0.82, 1.42], [-0.82, -1.42], [0.82, -1.42]] as const) {
-    const w = new THREE.Mesh(wheelGeo, dark);
-    w.rotation.z = Math.PI / 2;
-    w.position.set(wx, 0.34, wz);
-    g.add(w);
-  }
-
-  const headMat = new THREE.MeshStandardMaterial({ color: 0xfff2c4, emissive: 0xffe9a3, emissiveIntensity: 0.7 });
-  const tailMat = new THREE.MeshStandardMaterial({ color: 0xff2a2a, emissive: 0xaa1111, emissiveIntensity: 0.6 });
-  for (const sx of [-0.62, 0.62]) {
-    const h = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.14, 0.06), headMat);
-    h.position.set(sx, 0.68, 2.16);
-    g.add(h);
-    const t = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.12, 0.06), tailMat);
-    t.position.set(sx, 0.72, -2.16);
-    g.add(t);
-  }
-
+  group.add(body, cabin);
   if (taxi) {
     const sign = new THREE.Mesh(
-      new THREE.BoxGeometry(0.72, 0.22, 0.3),
-      new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xddddbb, emissiveIntensity: 0.5 }),
+      new THREE.BoxGeometry(0.55, 0.16, 0.3),
+      new THREE.MeshStandardMaterial({ color: 0xfff6d8, emissive: 0xffe9a3, emissiveIntensity: 0.5 }),
     );
-    sign.position.set(0, 1.56, -0.12);
-    g.add(sign);
+    sign.position.set(0, 1.42, -0.15);
+    group.add(sign);
   }
-  return g;
-}
-
-function buildScooter(rand: () => number): THREE.Group {
-  const g = new THREE.Group();
-  const color = SCOOTER_COLORS[Math.floor(rand() * SCOOTER_COLORS.length)];
-  const paint = new THREE.MeshStandardMaterial({ color, roughness: 0.45, metalness: 0.2 });
-  const dark = new THREE.MeshStandardMaterial({ color: 0x1d2126, roughness: 0.9 });
-
-  const floor = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.16, 1.15), paint);
-  floor.position.set(0, 0.42, 0.05);
-  floor.castShadow = true;
-  g.add(floor);
-  const shield = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.85, 0.14), paint);
-  shield.position.set(0, 0.85, 0.58);
-  shield.rotation.x = -0.28;
-  g.add(shield);
-  const seat = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.16, 0.85), dark);
-  seat.position.set(0, 0.82, -0.32);
-  g.add(seat);
-  const rear = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.42, 0.55), paint);
-  rear.position.set(0, 0.58, -0.72);
-  g.add(rear);
-
-  // Delivery top box on some scooters — a very Taipei sight.
-  if (rand() < 0.4) {
-    const box = new THREE.Mesh(
-      new THREE.BoxGeometry(0.52, 0.52, 0.52),
-      new THREE.MeshStandardMaterial({ color: [0x2ecc71, 0xe74c3c, 0xf39c12][Math.floor(rand() * 3)], roughness: 0.7 }),
-    );
-    box.position.set(0, 1.12, -0.85);
-    box.castShadow = true;
-    g.add(box);
-  }
-
-  const wheelGeo = new THREE.CylinderGeometry(0.27, 0.27, 0.11, 14);
-  for (const wz of [0.78, -0.82]) {
+  const wheelGeo = new THREE.CylinderGeometry(0.33, 0.33, 0.24, 12);
+  for (const [x, z] of [[-0.82, 1.45], [0.82, 1.45], [-0.82, -1.45], [0.82, -1.45]]) {
     const w = new THREE.Mesh(wheelGeo, dark);
     w.rotation.z = Math.PI / 2;
-    w.position.set(0, 0.27, wz);
-    g.add(w);
+    w.position.set(x, 0.33, z);
+    group.add(w);
   }
-  const head = new THREE.Mesh(
-    new THREE.BoxGeometry(0.2, 0.14, 0.06),
-    new THREE.MeshStandardMaterial({ color: 0xfff2c4, emissive: 0xffe9a3, emissiveIntensity: 0.8 }),
-  );
-  head.position.set(0, 1.12, 0.72);
-  g.add(head);
+  const lightGeo = new THREE.BoxGeometry(0.34, 0.14, 0.06);
+  const headMat = new THREE.MeshStandardMaterial({ color: 0xfff2c4, emissive: 0xffe9a3, emissiveIntensity: 0.7 });
+  const tailMat = new THREE.MeshStandardMaterial({ color: 0xff2a2a, emissive: 0xcc1111, emissiveIntensity: 0.6 });
+  for (const x of [-0.6, 0.6]) {
+    const h = new THREE.Mesh(lightGeo, headMat);
+    h.position.set(x, 0.62, 2.21);
+    const t = new THREE.Mesh(lightGeo, tailMat);
+    t.position.set(x, 0.68, -2.21);
+    group.add(h, t);
+  }
+  return group;
+}
 
-  // Rider blob.
-  const jacketColors = [0x34495e, 0x7f8c8d, 0xc0392b, 0x2471a3, 0x229954, 0x5d4037];
-  const torso = new THREE.Mesh(
-    new THREE.BoxGeometry(0.42, 0.62, 0.26),
-    new THREE.MeshStandardMaterial({ color: jacketColors[Math.floor(rand() * jacketColors.length)], roughness: 0.9 }),
-  );
+function buildScooter(): THREE.Group {
+  const group = new THREE.Group();
+  const colors = [0x3a6ea5, 0xc62f3b, 0xe8e4da, 0x2a2d31, 0x4a7a5d, 0xd88f2e];
+  const paint = new THREE.MeshStandardMaterial({
+    color: colors[Math.floor(Math.random() * colors.length)],
+    roughness: 0.45,
+  });
+  const dark = new THREE.MeshStandardMaterial({ color: 0x1d2126, roughness: 0.85 });
+
+  const body = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.5, 1.5), paint);
+  body.position.set(0, 0.55, -0.1);
+  body.castShadow = true;
+  const shield = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.75, 0.12), paint);
+  shield.position.set(0, 0.85, 0.62);
+  shield.rotation.x = 0.25;
+  const seat = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.12, 0.8), dark);
+  seat.position.set(0, 0.86, -0.35);
+  group.add(body, shield, seat);
+
+  // Rider: torso + helmet.
+  const jacket = new THREE.MeshStandardMaterial({
+    color: colors[Math.floor(Math.random() * colors.length)],
+    roughness: 0.85,
+  });
+  const torso = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.62, 0.26), jacket);
   torso.position.set(0, 1.28, -0.3);
   torso.rotation.x = 0.18;
   torso.castShadow = true;
-  g.add(torso);
   const helmet = new THREE.Mesh(
     new THREE.SphereGeometry(0.2, 14, 10),
-    new THREE.MeshStandardMaterial({ color: SCOOTER_COLORS[Math.floor(rand() * SCOOTER_COLORS.length)], roughness: 0.35 }),
+    new THREE.MeshStandardMaterial({ color: 0xf2f4f6, roughness: 0.3 }),
   );
-  helmet.position.set(0, 1.76, -0.18);
-  g.add(helmet);
+  helmet.position.set(0, 1.76, -0.22);
+  group.add(torso, helmet);
 
-  return g;
+  // Delivery box on some scooters — very Taipei.
+  if (Math.random() < 0.4) {
+    const box = new THREE.Mesh(
+      new THREE.BoxGeometry(0.55, 0.55, 0.55),
+      new THREE.MeshStandardMaterial({ color: Math.random() < 0.5 ? 0xe85d75 : 0x2e9e6b, roughness: 0.7 }),
+    );
+    box.position.set(0, 1.05, -0.95);
+    box.castShadow = true;
+    group.add(box);
+  }
+
+  const wheelGeo = new THREE.CylinderGeometry(0.28, 0.28, 0.12, 12);
+  for (const z of [0.72, -0.72]) {
+    const w = new THREE.Mesh(wheelGeo, dark);
+    w.rotation.z = Math.PI / 2;
+    w.position.set(0, 0.28, z);
+    group.add(w);
+  }
+  return group;
 }
