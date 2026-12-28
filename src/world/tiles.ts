@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { TILE_KEEP_RADIUS, TILE_LOAD_RADIUS, hash01 } from '../config';
 import { decodeInts, decodePoints } from './codec';
+import { isSuppressedBuilding } from './landmarks';
 
 /**
  * Streaming real-scale Taipei map.
@@ -736,6 +737,8 @@ function parseTile(tx: number, tz: number, tileSize: number, raw: any): TileData
     }
     if (pts.length < 6) continue;
     const count = pts.length / 2;
+    // Landmark models replace their generic massing (see landmarks.ts).
+    if (isSuppressedBuilding(sx / count, sz / count, h)) continue;
     const foot: BuildingFoot = {
       h, type, pts, minX, maxX, minZ, maxZ, cx: sx / count, cz: sz / count,
     };

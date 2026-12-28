@@ -1,6 +1,7 @@
 import * as THREE from 'three';
-import { SPAWN } from './config';
+import { LANDMARKS, SPAWN } from './config';
 import { TileManager } from './world/tiles';
+import { Landmarks } from './world/landmarks';
 import { Rider, Input } from './player/rider';
 import { Traffic } from './traffic/traffic';
 import { Hud } from './ui/hud';
@@ -49,6 +50,7 @@ scene.add(sun.target);
 const SUN_OFFSET = new THREE.Vector3(-160, 220, 100);
 
 const tiles = new TileManager(scene);
+const landmarks = new Landmarks(scene);
 const rider = new Rider();
 scene.add(rider.group);
 const traffic = new Traffic(tiles);
@@ -62,6 +64,16 @@ const camPos = new THREE.Vector3(SPAWN.x - 10, 5, SPAWN.z);
 const camTarget = new THREE.Vector3();
 const tmpFwd = new THREE.Vector3();
 const tmpDesired = new THREE.Vector3();
+
+// Quick-travel chips (also keys 1-7).
+const chipsEl = document.getElementById('landmarks')!;
+LANDMARKS.forEach((lm, i) => {
+  const b = document.createElement('button');
+  b.className = 'chip';
+  b.textContent = `${i + 1} ${lm.name}`;
+  b.addEventListener('click', () => { input.landmarkRequested = i; });
+  chipsEl.appendChild(b);
+});
 
 window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight;
@@ -87,8 +99,23 @@ function animate(): void {
     camPos.copy(rider.position).addScaledVector(tmpFwd, -10).add(new THREE.Vector3(0, 4.5, 0));
   }
 
+  if (input.landmarkRequested >= 0) {
+    const lm = LANDMARKS[input.landmarkRequested];
+    input.landmarkRequested = -1;
+    if (lm) {
+      rider.teleport(lm.x, lm.z, lm.heading);
+      rider.forward(tmpFwd);
+      camPos.copy(rider.position).addScaledVector(tmpFwd, -10).add(new THREE.Vector3(0, 4.5, 0));
+    }
+  }
+
   tiles.update(rider.position);
-  rider.update(dt, input, (pos, r) => tiles.collide(pos, r));
+  landmarks.update(dt, rider.position);
+  rider.update(dt, input, (pos, r) => {
+    const hitTile = tiles.collide(pos, r);
+    const hitLandmark = landmarks.collide(pos, r);
+    return hitTile || hitLandmark;
+  });
   traffic.update(dt, rider.position);
 
   // --- Chase camera: smoothed follow, pulls back & widens FOV with speed.

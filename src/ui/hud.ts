@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { TileManager } from '../world/tiles';
+import { LANDMARK_MODELS } from '../world/landmarks';
 
 /**
  * DOM HUD: speedometer, current street name, and a north-up canvas
@@ -110,8 +111,8 @@ export class Hud {
       if (any) g.stroke();
     }
 
-    // Landmarks in range.
-    for (const lm of this.tiles.landmarks) {
+    // Modeled landmarks: star + name label.
+    for (const lm of LANDMARK_MODELS) {
       const x = toX(lm.x);
       const y = toY(lm.z);
       if (x < 8 || x > size - 8 || y < 8 || y > size - 8) continue;
@@ -124,6 +125,22 @@ export class Hud {
       g.textAlign = 'center';
       g.textBaseline = 'middle';
       g.fillText(/101/.test(lm.name) ? '101' : '★', x, y + 0.5);
+      g.font = 'bold 11px sans-serif';
+      g.fillStyle = 'rgba(255,255,255,0.92)';
+      g.fillText(lm.name, x, y - 16);
+    }
+    // Other tall-building markers from the manifest (skip duplicates of
+    // modeled landmarks and MRT-exit entries).
+    for (const lm of this.tiles.landmarks) {
+      if (/MRT Exit/.test(lm.name)) continue;
+      if (LANDMARK_MODELS.some((m) => Math.hypot(m.x - lm.x, m.z - lm.z) < 160)) continue;
+      const x = toX(lm.x);
+      const y = toY(lm.z);
+      if (x < 8 || x > size - 8 || y < 8 || y > size - 8) continue;
+      g.fillStyle = 'rgba(255,209,102,0.75)';
+      g.beginPath();
+      g.arc(x, y, 5, 0, Math.PI * 2);
+      g.fill();
     }
 
     // Player arrow. Heading 0 = +z (south/down), PI = north/up.

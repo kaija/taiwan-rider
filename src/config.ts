@@ -22,6 +22,19 @@ export function project(lat: number, lon: number): [number, number] {
 const [spawnX, spawnZ] = project(25.0333, 121.5608);
 export const SPAWN = { x: spawnX, z: spawnZ, heading: Math.PI / 2 };
 
+export interface Landmark { name: string; x: number; z: number; heading: number }
+/** Quick-travel spots on major roads, keys 1-7 / tap a chip. Heading: 0=south, PI=north, PI/2=east. */
+const spot=(name:string,lat:number,lon:number,heading:number):Landmark=>{const [x,z]=project(lat,lon);return{name,x,z,heading}};
+export const LANDMARKS: Landmark[] = [
+  spot('台北101',25.0333,121.5608,Math.PI/2),
+  spot('台北車站',25.0463,121.5175,Math.PI/2),
+  spot('西門町',25.0423,121.5078,Math.PI/2),
+  spot('大稻埕',25.0555,121.5102,Math.PI),
+  spot('士林夜市',25.0877,121.5246,Math.PI),
+  spot('饒河夜市',25.0505,121.5770,Math.PI/2),
+  spot('北投',25.1358,121.5035,Math.PI),
+];
+
 /** Hard clamp roughly covering Taipei City plus its river bridges. */
 export const CITY_BOUNDS = { minX: -13000, maxX: 12000, minZ: -21000, maxZ: 10000 };
 

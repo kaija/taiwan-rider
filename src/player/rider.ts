@@ -11,6 +11,8 @@ export class Input {
   boost = false;
   /** Set true on R keydown; consumed by the game loop. */
   resetRequested = false;
+  /** Index into LANDMARKS from digit keys; -1 = none. Consumed by game loop. */
+  landmarkRequested = -1;
 
   constructor() {
     const set = (code: string, down: boolean) => {
@@ -40,6 +42,9 @@ export class Input {
           break;
         case 'KeyR':
           if (down) this.resetRequested = true;
+          break;
+        default:
+          if (down && /^Digit[1-7]$/.test(code)) this.landmarkRequested = Number(code.slice(5)) - 1;
           break;
       }
     };
@@ -124,6 +129,15 @@ export class Rider {
   /** Forward unit vector on XZ. */
   forward(out = new THREE.Vector3()): THREE.Vector3 {
     return out.set(Math.sin(this.heading), 0, Math.cos(this.heading));
+  }
+
+  teleport(x: number, z: number, heading: number): void {
+    this.group.position.set(x, 0, z);
+    this.heading = heading;
+    this.speed = 0;
+    this.steerSmooth = 0;
+    this.lean = 0;
+    this.group.rotation.y = heading;
   }
 
   reset(): void {
